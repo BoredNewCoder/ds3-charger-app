@@ -6,6 +6,7 @@ A small Android app that makes a Sony **DualShock 3** controller actually charge
 
 - **Battery on the lights** while connected by Bluetooth: light 4 = full, 3 = 75%, 2 = 50%, 1 = 25%, all four flashing = nearly empty. Settings can flip the order (light 1 = full), flash from 25%, or turn it off. The controller only reports these steps.
 - **Rumble in Moonlight streams** over Bluetooth. Needs Shizuku (to read Moonlight's log). It follows Moonlight's first gamepad, so turn the DS3 off when another controller is player 1.
+- 1.5.2: long rumbles keep going (60 s safety stop, resent every second). The DS3 small motor is only on or off, so very weak requests (under 32 of 255) are ignored.
 - To do this the app now targets SDK 27, which keeps the needed Bluetooth calls available on Android 11.
 
 ## The problem
@@ -51,6 +52,8 @@ Everything here is a raw USB HID control transfer via Android's `UsbManager`/`Us
 The USB interface is claimed only for the duration of each individual transfer, not held continuously — holding it exclusively was tried early on and broke the controller's normal use as a Bluetooth gamepad while it was plugged in charging.
 
 ## What this app deliberately does NOT do
+
+Wireless rumble from Moonlight streams does work (see "New in 1.5"). The notes on USB test rumble and RetroArch below are older findings about those two paths only.
 
 - **Test Rumble is real but weak — never got a clean, confirmed "it works."** The raw 36-byte
   OUTPUT report is sent correctly (byte offsets verified against the kernel source and
