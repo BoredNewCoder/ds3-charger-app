@@ -43,6 +43,14 @@ class SettingsActivity : Activity() {
             Prefs.setLowBatteryAlertsEnabled(this, !Prefs.isLowBatteryAlertsEnabled(this))
             refreshUi()
         }
+        findViewById<Button>(R.id.lightModeButton).setOnClickListener {
+            Prefs.setLightMode(this, (Prefs.getLightMode(this) + 1) % 3)
+            refreshUi()
+        }
+        findViewById<Button>(R.id.lightWarnButton).setOnClickListener {
+            Prefs.setLightWarnEarly(this, !Prefs.isLightWarnEarly(this))
+            refreshUi()
+        }
         findViewById<Button>(R.id.backButton).setOnClickListener { finish() }
 
         refreshUi()
@@ -54,6 +62,20 @@ class SettingsActivity : Activity() {
     }
 
     private fun refreshUi() {
+        val mode = Prefs.getLightMode(this)
+        val early = Prefs.isLightWarnEarly(this)
+        findViewById<Button>(R.id.lightModeButton).text = when (mode) {
+            Prefs.LIGHTS_FOUR_IS_FULL -> "Light 4 = full"
+            Prefs.LIGHTS_ONE_IS_FULL -> "Light 1 = full"
+            else -> "Off"
+        }
+        findViewById<Button>(R.id.lightWarnButton).text =
+            if (early) "Flash from 25%" else "Flash when nearly empty"
+        findViewById<TextView>(R.id.lightModeStatus).text = when (mode) {
+            Prefs.LIGHTS_FOUR_IS_FULL -> "Light 4 = 100%, 3 = 75%, 2 = 50%, 1 = 25%, all flashing = low"
+            Prefs.LIGHTS_ONE_IS_FULL -> "Light 1 = 100%, 2 = 75%, 3 = 50%, 4 = 25%, all flashing = low"
+            else -> "Light 1 stays on. The battery is not shown."
+        }
         intervalStatus.text = "Currently: every ${Prefs.getPollIntervalMinutes(this)} min"
         val enabled = Prefs.isChargeAlertsEnabled(this)
         chargeAlertsToggle.text = if (enabled) "Turn off" else "Turn on"

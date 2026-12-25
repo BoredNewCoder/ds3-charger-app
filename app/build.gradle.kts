@@ -20,9 +20,10 @@ android {
     defaultConfig {
         applicationId = "com.ds3charger.app"
         minSdk = 21
-        targetSdk = 34
-        versionCode = 21
-        versionName = "1.4.24"
+        // 27 keeps the hidden Bluetooth calls in WirelessPad reachable on Android 11. Do not raise it.
+        targetSdk = 27
+        versionCode = 23
+        versionName = "1.5.1"
     }
 
     signingConfigs {

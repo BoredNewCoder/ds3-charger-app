@@ -2,6 +2,12 @@
 
 A small Android app that makes a Sony **DualShock 3** controller actually charge over USB when plugged into an Android TV device (built/tested for an **NVIDIA Shield TV Pro**), instead of just powering on and sitting there.
 
+## New in 1.5: wireless battery lights and rumble (Android 11 / Shield only)
+
+- **Battery on the lights** while connected by Bluetooth: light 4 = full, 3 = 75%, 2 = 50%, 1 = 25%, all four flashing = nearly empty. Settings can flip the order (light 1 = full), flash from 25%, or turn it off. The controller only reports these steps.
+- **Rumble in Moonlight streams** over Bluetooth. Needs Shizuku (to read Moonlight's log). It follows Moonlight's first gamepad, so turn the DS3 off when another controller is player 1.
+- To do this the app now targets SDK 27, which keeps the needed Bluetooth calls available on Android 11.
+
 ## The problem
 
 Plug a genuine PS3 controller into anything that isn't a real PS3 (a PC, an Android TV box) and it powers on but **never charges** — because only a real PS3 (or software that knows the trick) sends the USB command that switches the controller into "operational mode," which is also what enables its charging circuit.

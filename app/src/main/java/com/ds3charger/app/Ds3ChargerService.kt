@@ -496,8 +496,11 @@ class Ds3ChargerService : Service() {
         }
     }
 
+    private var wirelessPad: WirelessPad? = null
+
     override fun onCreate() {
         super.onCreate()
+        wirelessPad = WirelessPad(this).also { runCatching { it.start() } }
         registerReceiver(dreamReceiver, android.content.IntentFilter().apply {
             addAction(android.content.Intent.ACTION_DREAMING_STARTED)
             addAction(android.content.Intent.ACTION_DREAMING_STOPPED)
@@ -1501,6 +1504,7 @@ class Ds3ChargerService : Service() {
     }
 
     override fun onDestroy() {
+        wirelessPad?.stop()
         try { unregisterReceiver(dreamReceiver) } catch (_: Exception) {}
         super.onDestroy()
         mainHandler.removeCallbacksAndMessages(null)
