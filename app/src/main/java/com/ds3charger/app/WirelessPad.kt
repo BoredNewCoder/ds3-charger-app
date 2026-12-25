@@ -162,7 +162,8 @@ class WirelessPad(private val context: Context) {
                         val m = line.find(text) ?: return@forEachLine
                         if (m.groupValues[1].toDouble() < startSeconds) return@forEachLine // old request
                         val low = m.groupValues[2].toInt(16) shr 8
-                        val high = m.groupValues[3].toInt(16) != 0
+                        // The small motor is only on or off, so very weak requests are ignored.
+                        val high = (m.groupValues[3].toInt(16) shr 8) >= SMALL_MOTOR_MIN
                         handler.post {
                             Log.i(TAG, "rumble request low=$low high=$high pad=${device != null}")
                             motorLow = low; motorHigh = high
@@ -180,9 +181,10 @@ class WirelessPad(private val context: Context) {
     private companion object {
         const val TAG = "Ds3Wireless"
         const val HID_HOST = 4
-        const val TICK_MS = 2_000L
+        const val TICK_MS = 1_000L
         const val BATTERY_MS = 60_000L
-        const val MAX_RUMBLE_MS = 5_000L
+        const val MAX_RUMBLE_MS = 60_000L // safety stop only; games hold rumble 30 s and more
+        const val SMALL_MOTOR_MIN = 32 // of 255
         const val LED1 = 0x02
         const val LED2 = 0x04
         const val LED3 = 0x08
