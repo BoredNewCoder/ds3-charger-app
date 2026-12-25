@@ -21,8 +21,8 @@ android {
         applicationId = "com.ds3charger.app"
         minSdk = 21
         targetSdk = 34
-        versionCode = 15
-        versionName = "1.4.18"
+        versionCode = 21
+        versionName = "1.4.24"
     }
 
     signingConfigs {
@@ -57,5 +57,7 @@ android {
 }
 
 dependencies {
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("androidx.core:core-ktx:1.12.0")
 }

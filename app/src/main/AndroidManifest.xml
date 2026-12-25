@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Shizuku needs API 23+; its calls here only run on Android 11 (see askShizukuOnce and UsbAccess). -->
+    <uses-sdk tools:overrideLibrary="rikka.shizuku.api, rikka.shizuku.provider, rikka.shizuku.shared, rikka.shizuku.aidl" />
 
     <uses-feature
         android:name="android.hardware.usb.host"
@@ -32,17 +36,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
-            <!-- Auto-launches when a matching USB device is plugged in -
-                 see res/xml/device_filter.xml for the Sony DS3 vendor/product
-                 ID match. Also launchable manually from the Shield's app
-                 row via the LAUNCHER/LEANBACK_LAUNCHER filter above, for the
-                 case where the controller was already plugged in first. -->
-            <intent-filter>
-                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
-            </intent-filter>
-            <meta-data
-                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
-                android:resource="@xml/device_filter" />
         </activity>
 
         <activity
@@ -55,6 +48,21 @@
              app's screen - started from MainActivity.onCreate(), not
              auto-launched by the USB intent-filter itself (avoids two
              separate manifest-declared USB triggers racing each other). -->
+        <!-- No screen: only takes the USB attach event, so plugging in never opens the app. -->
+        <activity
+            android:name=".UsbAttachActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <meta-data
+                android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
+                android:resource="@xml/device_filter" />
+        </activity>
+
         <service
             android:name=".Ds3ChargerService"
             android:exported="false"
@@ -63,6 +71,15 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="usb-controller-charge-monitor" />
         </service>
+
+        <!-- Optional: with Shizuku installed, access to an approved DS3 is restored after a reboot. -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
         <!-- Picks up a DS3 that was already plugged in before the Shield
              finished booting - see BootReceiver's own doc comment. -->

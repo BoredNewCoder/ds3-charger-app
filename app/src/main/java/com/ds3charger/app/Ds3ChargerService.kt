@@ -25,6 +25,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -229,6 +230,7 @@ class Ds3ChargerService : Service() {
     private val bgThread = HandlerThread("Ds3ChargerPoll").apply { start() }
     private val bgHandler = Handler(bgThread.looper)
 
+    private val PERMISSION_GRACE_MS = 1_500L
     private val MAX_CHARGE_COMMAND_ATTEMPTS = 5
     private val CHARGE_COMMAND_RETRY_BASE_DELAY_MS = 500L
 
@@ -383,6 +385,18 @@ class Ds3ChargerService : Service() {
         )
     }
 
+    // Every battery poll force-claims the HID interface, which removes the pad from Android for
+    // a moment: games lose it and RetroArch moves it to another player slot (logcat 2026-12-24).
+    // So repeat polls only run while nobody can be playing: screen off or screensaver.
+    @Volatile private var dreaming = false
+    private val dreamReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, i: android.content.Intent) {
+            dreaming = i.action == android.content.Intent.ACTION_DREAMING_STARTED
+        }
+    }
+    private fun safeToPollUsb(): Boolean =
+        dreaming || !(getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).isInteractive
+
     private val pollRunnable = object : Runnable {
         override fun run() {
             // Reschedule is in `finally` so a bug in any single step (a bad connection, a
@@ -395,7 +409,7 @@ class Ds3ChargerService : Service() {
                 val snapshot = synchronized(devices) { devices.values.toList() }
                 // Per-device try/catch: one dead/racing connection shouldn't skip polling the
                 // rest of the batch this tick.
-                for (state in snapshot) {
+                for (state in if (safeToPollUsb()) snapshot else emptyList()) {
                     try {
                         pollBattery(state)
                     } catch (e: Throwable) {
@@ -484,6 +498,10 @@ class Ds3ChargerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        registerReceiver(dreamReceiver, android.content.IntentFilter().apply {
+            addAction(android.content.Intent.ACTION_DREAMING_STARTED)
+            addAction(android.content.Intent.ACTION_DREAMING_STOPPED)
+        })
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
 
         val filter = IntentFilter(ACTION_USB_PERMISSION).apply {
@@ -525,6 +543,19 @@ class Ds3ChargerService : Service() {
         return START_STICKY
     }
 
+    private val accessRetries = java.util.concurrent.ConcurrentHashMap<Int, Int>()
+
+    // Only when Shizuku is installed and running: its own one-time question lets access be restored silently later.
+    private fun askShizukuOnce() {
+        if (Build.VERSION.SDK_INT != 30) return
+        runCatching {
+            if (rikka.shizuku.Shizuku.pingBinder() && !rikka.shizuku.Shizuku.isPreV11() &&
+                rikka.shizuku.Shizuku.checkSelfPermission() != android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                !rikka.shizuku.Shizuku.shouldShowRequestPermissionRationale()
+            ) rikka.shizuku.Shizuku.requestPermission(1)
+        }
+    }
+
     private fun checkAndRequestDevice(device: UsbDevice) {
         if (device.vendorId != SONY_VENDOR_ID || device.productId != DS3_PRODUCT_ID) return
         // Atomically check-and-reserve: closes the TOCTOU window where a
@@ -538,16 +569,52 @@ class Ds3ChargerService : Service() {
         if (usbManager.hasPermission(device)) {
             sendChargeCommand(device)
         } else {
-            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
-                PendingIntent.FLAG_MUTABLE else 0
-            val permissionIntent = PendingIntent.getBroadcast(
-                this, device.deviceId, Intent(ACTION_USB_PERMISSION), flags
-            )
-            usbManager.requestPermission(device, permissionIntent)
+            // The attach broadcast can arrive a few ms before Android applies the saved
+            // "Always open" grant, so asking right away shows the dialog again on every
+            // replug. Wait, look again, and only ask if access is still missing.
+            mainHandler.postDelayed({ requestIfStillNeeded(device) }, PERMISSION_GRACE_MS)
         }
     }
 
+    private fun requestIfStillNeeded(device: UsbDevice) {
+        // Unplugged during the wait: the detach handler already dropped the reservation.
+        if (synchronized(devices) { device.deviceId !in pendingDeviceIds }) return
+        // Also covers a detach broadcast that never arrived.
+        if (usbManager.deviceList.values.none { it.deviceName == device.deviceName }) {
+            synchronized(devices) { pendingDeviceIds.remove(device.deviceId) }
+            return
+        }
+        if (usbManager.hasPermission(device)) {
+            sendChargeCommand(device)
+            return
+        }
+        // Approved before: restore it silently. Shizuku can take a while to appear after a reboot, so keep trying.
+        if (UsbAccess.approved(this, device)) {
+            if (UsbAccess.restore(this, usbManager, device)) {
+                sendChargeCommand(device)
+                return
+            }
+            val tries = accessRetries.merge(device.deviceId, 1, Int::plus) ?: 1
+            if (tries <= 30) {
+                mainHandler.postDelayed({ requestIfStillNeeded(device) }, 2_000L)
+                return
+            }
+        }
+        accessRetries.remove(device.deviceId)
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+            PendingIntent.FLAG_MUTABLE else 0
+        val permissionIntent = PendingIntent.getBroadcast(
+            this, device.deviceId, Intent(ACTION_USB_PERMISSION), flags
+        )
+        usbManager.requestPermission(device, permissionIntent)
+    }
+
     private fun sendChargeCommand(device: UsbDevice) {
+        if (usbManager.hasPermission(device)) {
+            UsbAccess.remember(this, device)
+            accessRetries.remove(device.deviceId)
+            askShizukuOnce()
+        }
         // Enqueue onto the dedicated USB thread - callers (usbReceiver,
         // onCreate's initial scan) run on the main thread and must not block
         // on the control transfer below.
@@ -616,6 +683,10 @@ class Ds3ChargerService : Service() {
 
     private fun sendChargeCommandAttempt(device: UsbDevice, attempt: Int, reservationId: Int) {
         if (devices.containsKey(device.deviceId)) return  // already tracked by an earlier attempt
+        if (device.interfaceCount == 0) {
+            retryChargeCommand(device, attempt, reservationId, "no USB interface")
+            return
+        }
 
         val connection: UsbDeviceConnection? = usbManager.openDevice(device)
         if (connection == null) {
@@ -1112,13 +1183,13 @@ class Ds3ChargerService : Service() {
             Log.w("Ds3Charger", "pairToHost: no tracked device for id=$deviceId")
             return
         }
-        val macBytes = try {
-            hostMac.split(":").map { it.toInt(16).toByte() }
-        } catch (e: Exception) { null }
-        if (macBytes == null || macBytes.size != 6) {
+        // Exactly six two-digit hex pairs. toByte() alone would silently cut "1FF" down to "FF".
+        if (!Regex("^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$").matches(hostMac)) {
             Log.w("Ds3Charger", "pairToHost: bad MAC format: $hostMac")
+            toast("Not a valid address. Use AA:BB:CC:DD:EE:FF")
             return
         }
+        val macBytes = hostMac.split(":").map { it.toInt(16).toByte() }
         val msg = ByteArray(8)
         msg[0] = 0x01
         msg[1] = 0x00
@@ -1128,6 +1199,13 @@ class Ds3ChargerService : Service() {
             val result = state.connection.controlTransfer(0x21, 0x09, 0x03f5, state.intf.id, msg, msg.size, 5000)
             state.connection.releaseInterface(state.intf)
             Log.d("Ds3Charger", "pairToHost: mac=$hostMac result=$result")
+            toast(if (result == msg.size) "Pairing address written to controller" else "Pairing failed, try again")
+        }
+    }
+
+    private fun toast(text: String) {
+        android.os.Handler(mainLooper).post {
+            android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -1288,7 +1366,8 @@ class Ds3ChargerService : Service() {
     // long-standing but @hide, undocumented AOSP method, not in the public
     // SDK - for older OS versions like this Shield's Android 11, since
     // there's no public alternative there at all. Matched to the input
-    // device by name (InputDevice has no MAC to match on directly).
+    // device by its descriptor, which Android derives from the MAC (see
+    // inputDescriptorsFor); name is only the fallback if no MAC matches.
     // Unofficial, so wrapped defensively: any failure here just means no
     // Bluetooth battery reading this poll, not a crash.
     private fun readBluetoothBatteryPct(dev: android.view.InputDevice): Int? {
@@ -1302,10 +1381,15 @@ class Ds3ChargerService : Service() {
         return try {
             val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return null
             val adapter = btManager.adapter ?: return null
-            val match = adapter.bondedDevices?.firstOrNull { it.name == dev.name } ?: return null
-            val method = match.javaClass.getMethod("getBatteryLevel")
-            val level = method.invoke(match) as? Int ?: return null
-            if (level < 0 || level > 100) null else level
+            val bonded = adapter.bondedDevices.orEmpty()
+            val exact = bonded.filter { dev.descriptor in inputDescriptorsFor(dev.vendorId, dev.productId, it.address) }
+            // Fallback only: several bonded controllers can share a name. Disconnected ones report -1. If two
+            // connected ones disagree we cannot tell which is which, so show no number.
+            exact.ifEmpty { bonded.filter { it.name == dev.name } }
+                .mapNotNull { it.javaClass.getMethod("getBatteryLevel").invoke(it) as? Int }
+                .filter { it in 0..100 }
+                .distinct()
+                .singleOrNull()
         } catch (e: Exception) {
             null
         }
@@ -1417,7 +1501,9 @@ class Ds3ChargerService : Service() {
     }
 
     override fun onDestroy() {
+        try { unregisterReceiver(dreamReceiver) } catch (_: Exception) {}
         super.onDestroy()
+        mainHandler.removeCallbacksAndMessages(null)
         bgHandler.removeCallbacksAndMessages(null)
         bgThread.quitSafely()
         synchronized(devices) {
@@ -1442,3 +1528,12 @@ class Ds3ChargerService : Service() {
         private const val LOW_BATTERY_NOTIF_ID_BASE = 2000
     }
 }
+
+// Android's InputDevice has no public MAC, but its descriptor is SHA-1 of ":vendor:product:uniqueId:<id>", and for a
+// Bluetooth controller that id is the MAC (AOSP EventHub::generateDescriptor; checked on the Shield against its
+// Bluetooth remote). Letter case of the id depends on the kernel driver, so both are offered.
+internal fun inputDescriptorsFor(vendor: Int, product: Int, mac: String): List<String> =
+    listOf(mac.lowercase(Locale.US), mac.uppercase(Locale.US)).map { id ->
+        val raw = String.format(Locale.US, ":%04x:%04x:uniqueId:%s", vendor, product, id)
+        MessageDigest.getInstance("SHA-1").digest(raw.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
